@@ -1,6 +1,6 @@
 # slot-relay
 
-slot-relay is a Go compute scheduler for predefined jobs. The first runnable workflow queues a bundled CSV analysis in PostgreSQL, executes it in a separate worker process, and stores the result with its attempt history.
+slot-relay is a compute scheduler for a proposed marketplace where users lease capacity to run AI workloads. The demo starts with a predefined CPU job. It queues a bundled CSV analysis in PostgreSQL, executes it in a separate Go worker process, and stores the result with its attempt history.
 
 ## Run locally
 
@@ -48,3 +48,7 @@ Once completed, the bundled dataset returns five rows, a total of 130, and categ
 PostgreSQL atomically claims a queued job and creates its attempt. Each worker processes one job at a time. Go provides separate deployable binaries, goroutines for the HTTP server, and context cancellation for shutdown and execution deadlines.
 
 Worker registration, heartbeats, lease expiry and recovery, cancellation, queue caps, usage recording, and the public demo are upcoming. If a worker is killed mid-job, the current scaffold leaves the job in `running` state.
+
+## AI-assisted development
+
+I used OpenAI Codex to help scaffold the API, worker, and PostgreSQL schema. I verified the first workflow locally by submitting a CSV job and inspecting the stored result and attempt history.

@@ -1,0 +1,7 @@
+# AI assistant instructions and workflow files
+/AGENTS.md
+/.agents/
+/.codex/
+/CLAUDE.md
+/CLAUDE.local.md
+/.claude/
