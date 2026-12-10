@@ -1,0 +1,41 @@
+package scheduler
+
+import (
+	"encoding/json"
+	"time"
+)
+
+const AnalyzeDataset = "analyze_dataset"
+
+type Status string
+
+const (
+	Queued    Status = "queued"
+	Running   Status = "running"
+	Completed Status = "completed"
+	Failed    Status = "failed"
+)
+
+type Job struct {
+	ID        int64           `json:"id"`
+	Kind      string          `json:"kind"`
+	Status    Status          `json:"status"`
+	CreatedAt time.Time       `json:"created_at"`
+	Result    json.RawMessage `json:"result,omitempty"`
+	Error     *string         `json:"error,omitempty"`
+	Attempts  []Attempt       `json:"attempts"`
+}
+
+type Attempt struct {
+	ID         int64      `json:"id"`
+	WorkerID   string     `json:"worker_id"`
+	StartedAt  time.Time  `json:"started_at"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	Error      *string    `json:"error,omitempty"`
+}
+
+type Claim struct {
+	JobID     int64
+	Kind      string
+	AttemptID int64
+}
