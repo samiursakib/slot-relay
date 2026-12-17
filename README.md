@@ -43,9 +43,25 @@ curl -fsS http://127.0.0.1:8080/jobs/1
 
 Once completed, the bundled dataset returns five rows, a total of 130, and category totals of 71 for electronics, 42 for books, and 17 for home. The attempt includes the worker ID and start and finish times.
 
-## Implementation status
+## Technical decisions
 
-PostgreSQL atomically claims a queued job and creates its attempt. Each worker processes one job at a time. Go provides separate deployable binaries, goroutines for the HTTP server, and context cancellation for shutdown and execution deadlines.
+### Go and Gin
+
+Go gives the API and worker separate deployable binaries. Goroutines let the API serve requests while the main goroutine waits for shutdown signals. Contexts carry cancellation and deadlines through HTTP handlers, database calls, and job execution. Gin handles HTTP routing and JSON validation. Job and attempt types live in plain Go packages so the worker can use them without depending on Gin.
+
+### PostgreSQL and pgx
+
+PostgreSQL holds the queue, attempt history, and results in one database. Keeping them together lets a single SQL statement claim a job and create its attempt atomically. The claim uses `FOR UPDATE SKIP LOCKED` so workers can skip rows another worker is claiming. A second atomic statement finishes the active attempt and updates the job result or error. The Go store uses pgx and pgxpool to control the SQL directly and reuse database connections across requests and polling cycles.
+
+### Separate API and worker processes
+
+The local demo runs the API and worker directly with Go. This keeps setup to Go and PostgreSQL, and separate processes let us stop a worker while the API stays available. Each worker polls PostgreSQL and handles one job at a time. The initial execution model has a single active job per worker and uses the database as the queue.
+
+### Bundled job inputs
+
+The API accepts a predefined job kind, and the worker embeds the CSV in its binary. Fixed inputs make the demo repeatable and let a fresh worker run the same job without shared files, uploads, or GPU hardware.
+
+## Implementation status
 
 Worker registration, heartbeats, lease expiry and recovery, cancellation, queue caps, usage recording, and the public demo are upcoming. If a worker is killed mid-job, the current scaffold leaves the job in `running` state.
 
