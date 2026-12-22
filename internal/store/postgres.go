@@ -55,7 +55,7 @@ func (db *Postgres) Job(ctx context.Context, id int64) (scheduler.Job, error) {
 	err := db.pool.QueryRow(ctx, `
 		SELECT id, kind, status, created_at, result, error,
 			COALESCE((
-				SELECT jsonb_agg(to_jsonb(a) - 'job_id' ORDER BY a.id)
+				SELECT jsonb_agg(to_jsonb(a) - 'job_id' - 'worker_instance_id' ORDER BY a.id)
 				FROM attempts a WHERE a.job_id = jobs.id
 			), '[]'::jsonb)
 		FROM jobs WHERE id = $1`, id).
@@ -66,7 +66,7 @@ func (db *Postgres) Job(ctx context.Context, id int64) (scheduler.Job, error) {
 	return job, err
 }
 
-func (db *Postgres) Claim(ctx context.Context, workerID string) (scheduler.Claim, error) {
+func (db *Postgres) Claim(ctx context.Context, workerID, instanceID string) (scheduler.Claim, error) {
 	var claim scheduler.Claim
 	err := db.pool.QueryRow(ctx, `
 		WITH claimed AS (
@@ -77,12 +77,12 @@ func (db *Postgres) Claim(ctx context.Context, workerID string) (scheduler.Claim
 			)
 			RETURNING id, kind
 		), started AS (
-			INSERT INTO attempts (job_id, worker_id)
-			SELECT id, $1 FROM claimed
+			INSERT INTO attempts (job_id, worker_id, worker_instance_id)
+			SELECT id, $1, $2 FROM claimed
 			RETURNING id, job_id
 		)
 		SELECT claimed.id, claimed.kind, started.id
-		FROM claimed JOIN started ON started.job_id = claimed.id`, workerID).
+		FROM claimed JOIN started ON started.job_id = claimed.id`, workerID, instanceID).
 		Scan(&claim.JobID, &claim.Kind, &claim.AttemptID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return scheduler.Claim{}, ErrNoJob

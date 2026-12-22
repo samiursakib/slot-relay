@@ -70,6 +70,17 @@ func routes(db *store.Postgres) *gin.Engine {
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
+	router.GET("/workers", func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		workers, err := db.Workers(ctx)
+		if err != nil {
+			c.Error(err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not list workers"})
+			return
+		}
+		c.JSON(http.StatusOK, workers)
+	})
 	router.POST("/jobs", func(c *gin.Context) {
 		var request struct {
 			Kind string `json:"kind" binding:"required"`
