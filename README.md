@@ -12,6 +12,7 @@ export DATABASE_URL='postgresql:///slot_relay?host=/run/postgresql'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_jobs.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_workers.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_attempt_leases.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_job_cancellation.sql
 ```
 
 Adjust the socket path or connection string for your server. Apply each migration once, in order. To upgrade an existing database, stop the old API and all workers, apply only the pending migrations, then restart the processes with the new binaries. The lease migration marks existing unfinished attempts as expired so workers can recover them.
@@ -44,6 +45,14 @@ curl -fsS http://127.0.0.1:8080/jobs/1
 ```
 
 Once completed, the bundled dataset returns five rows, a total of 130, and category totals of 71 for electronics, 42 for books, and 17 for home. The attempt includes the worker ID and start and finish times. For attempts with a lease, `lease_expires_at` records the most recent deadline.
+
+## Cancel a job
+
+```sh
+curl -fsS -X POST http://127.0.0.1:8080/jobs/1/cancel
+```
+
+Use the ID of a queued or running job. The API returns HTTP 200 with the job ID and `cancelled` status, including on repeated cancellation. An unknown job returns 404, and a completed or failed job returns 409. The job and its attempt history remain available through `GET /jobs/:id`.
 
 ## Inspect workers
 
@@ -95,9 +104,15 @@ Workers sweep expired attempts in batches of up to 25. Recovery closes each expi
 
 Renewal, completion, and recovery lock the job before updating its attempt. Checking lease expiry after acquiring that lock prevents a result delayed by contention from committing after its lease expired. Recovery skips locked jobs so concurrent workers can sweep different attempts. A pause or database interruption can cause a job to run again, so predefined jobs should tolerate repeat execution. Only an active, unexpired attempt can commit a result.
 
+### Job cancellation
+
+Cancellation locks the job row before updating its status and closing any unfinished attempt in the same transaction. Claims, completion, and recovery coordinate through that row, so cancellation and completion have a single committed outcome. Repeating a successful cancellation returns the same status.
+
+The database marks the job cancelled immediately. The worker stops cooperatively when it next tries to renew the lease, normally within five seconds. A result that arrives before the worker notices cancellation is rejected because the attempt has already ended.
+
 ## Implementation status
 
-Worker registration, heartbeats, and lease-based recovery are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Job cancellation, queue caps, usage recording, and the public demo are upcoming.
+Worker registration, heartbeats, lease-based recovery, and job cancellation are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Queue caps, usage recording, and the public demo are upcoming.
 
 ## AI-assisted development
 
