@@ -13,6 +13,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_jobs.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_workers.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_attempt_leases.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_job_cancellation.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_outstanding_jobs_index.sql
 ```
 
 Adjust the socket path or connection string for your server. Apply each migration once, in order. To upgrade an existing database, stop the old API and all workers, apply only the pending migrations, then restart the processes with the new binaries. The lease migration marks existing unfinished attempts as expired so workers can recover them.
@@ -39,6 +40,8 @@ curl -fsS -i -X POST http://127.0.0.1:8080/jobs \
 ```
 
 The API returns HTTP 202 and a `Location` header such as `/jobs/1`. Fetch that path to check the status, result, and attempt history.
+
+When 100 jobs are queued or running, new submissions receive HTTP 429 with a `job queue is full` error. A client can retry after a job completes, fails, or is cancelled.
 
 ```sh
 curl -fsS http://127.0.0.1:8080/jobs/1
@@ -110,9 +113,17 @@ Cancellation locks the job row before updating its status and closing any unfini
 
 The database marks the job cancelled immediately. The worker stops cooperatively when it next tries to renew the lease, normally within five seconds. A result that arrives before the worker notices cancellation is rejected because the attempt has already ended.
 
+### Queue capacity
+
+The API caps outstanding jobs at 100 across all API processes connected to the same database. Running jobs use capacity so lease recovery can move them back to queued without increasing the number of outstanding jobs. Terminal jobs release capacity, and databases already above the limit can drain while submissions are rejected.
+
+Submissions take a PostgreSQL transaction advisory lock before checking capacity and inserting. The capacity check uses a fresh read-committed snapshot after acquiring the lock so it sees the preceding submission. This serializes admissions across API processes. A partial index excludes terminal job history from the capacity check.
+
+**Trade-off.** The shared lock prevents concurrent API processes from accepting more jobs than the cap allows. During bursts, submissions wait for earlier admission transactions to finish, which can increase submission latency.
+
 ## Implementation status
 
-Worker registration, heartbeats, lease-based recovery, and job cancellation are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Queue caps, usage recording, and the public demo are upcoming.
+Worker registration, heartbeats, lease-based recovery, job cancellation, and the queue cap are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Usage recording and the public demo are upcoming.
 
 ## AI-assisted development
 

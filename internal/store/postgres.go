@@ -11,6 +11,10 @@ import (
 
 var ErrNotFound = errors.New("job not found")
 var ErrNoJob = errors.New("no queued job")
+var ErrQueueFull = errors.New("job queue is full")
+
+// Reserve this transaction advisory lock for submission admission.
+const admissionLockID int64 = 0x736c6f7472656c61
 
 type Postgres struct {
 	pool *pgxpool.Pool
@@ -41,11 +45,29 @@ func (db *Postgres) Ping(ctx context.Context) error {
 
 func (db *Postgres) Submit(ctx context.Context, kind string) (scheduler.Job, error) {
 	job := scheduler.Job{Kind: kind, Attempts: []scheduler.Attempt{}}
-	err := db.pool.QueryRow(ctx, `
-		INSERT INTO jobs (kind) VALUES ($1)
-		RETURNING id, status, created_at`, kind).
-		Scan(&job.ID, &job.Status, &job.CreatedAt)
-	return job, err
+	err := pgx.BeginTxFunc(ctx, db.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", admissionLockID); err != nil {
+			return err
+		}
+		// A separate statement sees submissions committed while this transaction waited for the lock.
+		err := tx.QueryRow(ctx, `
+			INSERT INTO jobs (kind)
+			SELECT $1 WHERE (
+				SELECT count(*) FROM (
+					SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT $2
+				) AS outstanding
+			) < $2
+			RETURNING id, status, created_at`, kind, scheduler.MaxOutstandingJobs).
+			Scan(&job.ID, &job.Status, &job.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrQueueFull
+		}
+		return err
+	})
+	if err != nil {
+		return scheduler.Job{}, err
+	}
+	return job, nil
 }
 
 func (db *Postgres) Job(ctx context.Context, id int64) (scheduler.Job, error) {

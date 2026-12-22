@@ -93,6 +93,10 @@ func routes(db *store.Postgres) *gin.Engine {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
 		job, err := db.Submit(ctx, request.Kind)
+		if errors.Is(err, store.ErrQueueFull) {
+			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
+			return
+		}
 		if err != nil {
 			c.Error(err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not submit job"})
