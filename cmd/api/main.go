@@ -101,6 +101,26 @@ func routes(db *store.Postgres) *gin.Engine {
 		c.Header("Location", fmt.Sprintf("/jobs/%d", job.ID))
 		c.JSON(http.StatusAccepted, job)
 	})
+	router.POST("/jobs/:id/cancel", func(c *gin.Context) {
+		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+		if err != nil || id < 1 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "job ID must be a positive integer"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		switch err := db.CancelJob(ctx, id); {
+		case errors.Is(err, store.ErrNotFound):
+			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
+		case errors.Is(err, store.ErrJobTerminal):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case err != nil:
+			c.Error(err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not cancel job"})
+		default:
+			c.JSON(http.StatusOK, gin.H{"id": id, "status": scheduler.Cancelled})
+		}
+	})
 	router.GET("/jobs/:id", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || id < 1 {
