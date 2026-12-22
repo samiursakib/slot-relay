@@ -27,6 +27,12 @@ type Job struct {
 	Result    json.RawMessage `json:"result,omitempty"`
 	Error     *string         `json:"error,omitempty"`
 	Attempts  []Attempt       `json:"attempts"`
+	Usage     *Usage          `json:"usage,omitempty"`
+}
+
+type Usage struct {
+	AttemptID int64 `json:"attempt_id"`
+	ElapsedMS int64 `json:"elapsed_ms"`
 }
 
 type Attempt struct {

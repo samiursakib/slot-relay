@@ -14,6 +14,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_workers.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_attempt_leases.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_job_cancellation.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_outstanding_jobs_index.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_job_usage.sql
 ```
 
 Adjust the socket path or connection string for your server. Apply each migration once, in order. To upgrade an existing database, stop the old API and all workers, apply only the pending migrations, then restart the processes with the new binaries. The lease migration marks existing unfinished attempts as expired so workers can recover them.
@@ -48,6 +49,8 @@ curl -fsS http://127.0.0.1:8080/jobs/1
 ```
 
 Once completed, the bundled dataset returns five rows, a total of 130, and category totals of 71 for electronics, 42 for books, and 17 for home. The attempt includes the worker ID and start and finish times. For attempts with a lease, `lease_expires_at` records the most recent deadline.
+
+Jobs completed after the usage migration include a `usage` object with `attempt_id` and `elapsed_ms`. Jobs completed before the migration remain readable and omit that object.
 
 ## Cancel a job
 
@@ -121,9 +124,15 @@ Submissions take a PostgreSQL transaction advisory lock before checking capacity
 
 **Trade-off.** The shared lock prevents concurrent API processes from accepting more jobs than the cap allows. During bursts, submissions wait for earlier admission transactions to finish, which can increase submission latency.
 
+### Usage recording
+
+A successful completion saves the accepted result, closes the attempt, and inserts a usage record in the same PostgreSQL transaction. The job ID is the usage record's primary key. If the same successful attempt submits completion again, the stored usage record identifies it as a replay and the original result and usage are preserved. A stale attempt cannot record usage.
+
+**Trade-off.** Usage measures elapsed wall-clock milliseconds for the accepted attempt, using the timestamps PostgreSQL records when that attempt starts and finishes. This gives the demo one auditable record per completed job. The duration includes time outside CPU execution and excludes work done by failed, cancelled, or expired attempts. The record is for simulated accounting.
+
 ## Implementation status
 
-Worker registration, heartbeats, lease-based recovery, job cancellation, and the queue cap are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Usage recording and the public demo are upcoming.
+Worker registration, heartbeats, lease-based recovery, job cancellation, the queue cap, and usage recording are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. The public demo is upcoming.
 
 ## AI-assisted development
 
