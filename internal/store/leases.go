@@ -47,8 +47,18 @@ func (db *Postgres) Finish(ctx context.Context, claim scheduler.Claim, result js
 		jobError = &message
 		result = nil
 	}
-	return pgx.BeginFunc(ctx, db.pool, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, db.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockRunningJob(ctx, tx, claim.JobID); err != nil {
+			if runErr == nil && errors.Is(err, ErrLeaseLost) {
+				var accepted bool
+				replayErr := tx.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM job_usage WHERE job_id = $1 AND attempt_id = $2
+					)`, claim.JobID, claim.AttemptID).Scan(&accepted)
+				if replayErr != nil || accepted {
+					return replayErr
+				}
+			}
 			return err
 		}
 		tag, err := tx.Exec(ctx, `
@@ -56,7 +66,11 @@ func (db *Postgres) Finish(ctx context.Context, claim scheduler.Claim, result js
 				UPDATE attempts SET finished_at = clock_timestamp(), error = $4
 				WHERE id = $1 AND job_id = $2 AND finished_at IS NULL
 					AND lease_expires_at > clock_timestamp()
-				RETURNING job_id
+				RETURNING id, job_id, started_at, finished_at
+			), recorded AS (
+				INSERT INTO job_usage (job_id, attempt_id, elapsed_ms)
+				SELECT job_id, id, GREATEST(0, floor(extract(epoch FROM (finished_at - started_at)) * 1000)::bigint)
+				FROM finished WHERE $3 = 'completed'
 			)
 			UPDATE jobs SET status = $3, error = $4, result = $5
 			FROM finished WHERE jobs.id = finished.job_id`,

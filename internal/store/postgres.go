@@ -77,9 +77,11 @@ func (db *Postgres) Job(ctx context.Context, id int64) (scheduler.Job, error) {
 			COALESCE((
 				SELECT jsonb_agg(to_jsonb(a) - 'job_id' - 'worker_instance_id' ORDER BY a.id)
 				FROM attempts a WHERE a.job_id = jobs.id
-			), '[]'::jsonb)
+			), '[]'::jsonb),
+			(SELECT jsonb_build_object('attempt_id', u.attempt_id, 'elapsed_ms', u.elapsed_ms)
+			 FROM job_usage u WHERE u.job_id = jobs.id)
 		FROM jobs WHERE id = $1`, id).
-		Scan(&job.ID, &job.Kind, &job.Status, &job.CreatedAt, &job.Result, &job.Error, &job.Attempts)
+		Scan(&job.ID, &job.Kind, &job.Status, &job.CreatedAt, &job.Result, &job.Error, &job.Attempts, &job.Usage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return scheduler.Job{}, ErrNotFound
 	}
