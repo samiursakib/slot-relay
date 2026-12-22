@@ -15,6 +15,7 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_attempt_leases.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/004_job_cancellation.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/005_outstanding_jobs_index.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/006_job_usage.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/007_public_demo.sql
 ```
 
 Adjust the socket path or connection string for your server. Apply each migration once, in order. To upgrade an existing database, stop the old API and all workers, apply only the pending migrations, then restart the processes with the new binaries. The lease migration marks existing unfinished attempts as expired so workers can recover them.
@@ -141,6 +142,43 @@ A successful completion saves the accepted result, closes the attempt, and inser
 The API serves the embedded HTML, CSS, and JavaScript at `/`. The dashboard uses the same JSON endpoints as command-line clients. Embedding keeps the demo in the Go binary and avoids a separate frontend build. The browser handles temporary UI state and refreshes active jobs and worker status every 2.5 seconds.
 
 **Trade-offs.** Polling reuses the existing API and can briefly lag behind PostgreSQL. Very short jobs may complete between polls, so attempt history is the source for inspecting those runs. The recent list stores up to 12 submitted job IDs in this browser, which avoids a server-wide job listing and limits cross-device history to jobs opened by ID or direct link. Job links identify records, and access follows the same rules as the API.
+
+### Public demo mode
+
+Set `SLOT_RELAY_PUBLIC_DEMO=1` on the API process to run the web server and two worker loops in one binary. A fatal worker error stops the program so the host can restart it. The API uses `HTTP_ADDR` when supplied, or combines the host's `IP` (or `HOST`) with `PORT`. Use a dedicated demo database and keep `DATABASE_URL` in the host's private environment settings.
+
+Public mode caps accepted submissions at 30 per rolling minute across the shared database. The existing 100-job cap still applies. Submission returns a cancellation token once, and the browser stores it locally. API clients send it in the `X-Job-Cancellation-Token` header. Shared job links allow inspection, and cancellation requires the token. Job results use bundled public data. The hosted process prunes terminal jobs submitted more than seven days ago along with their usage and attempts. It also prunes unreferenced worker registrations after seven days without a heartbeat.
+
+**Trade-offs.** One web process fits a host without separately supervised workers. Restarting that process interrupts both worker loops, and unfinished work relies on lease recovery. A shared admission limit bounds demo work and lets one visitor use capacity that others are waiting for. Per-job tokens avoid accounts and make cancellation depend on keeping the token. Seven-day retention limits storage growth and means old links can expire.
+
+## Deploy the demo with Render and Neon
+
+Create a dedicated Neon PostgreSQL project in a region near the Render service. Use the direct TLS connection string from Neon's **Connect** dialog. The API already pools connections with pgx. Set `DATABASE_URL` privately in your shell, then apply the migrations once to the fresh database.
+
+```sh
+(
+  set -e
+  for migration in migrations/*.sql; do
+    psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+  done
+)
+```
+
+Create a Render **Web Service** from the branch containing the public-demo changes and choose the **Go** runtime and **Free** instance type.
+
+| Setting | Value |
+| --- | --- |
+| Build command | `go build -trimpath -o slot-relay ./cmd/api` |
+| Start command | `./slot-relay` |
+| Health check path | `/healthz` |
+| `DATABASE_URL` | The Neon direct TLS connection string, stored as a secret |
+| `SLOT_RELAY_PUBLIC_DEMO` | `1` |
+| `GIN_MODE` | `release` |
+| `IP` | `0.0.0.0` |
+
+Render supplies `PORT`. Use the generated HTTPS URL to submit a CSV job, confirm that the result and usage appear, and check that both workers register. Repeat the check after an idle period to verify cold-start behavior before sharing the link.
+
+**Hosting trade-off.** Render's free web service sleeps after 15 minutes without inbound traffic. Its workers pause along with it, and the next visit can take about a minute to wake the app. Neon keeps PostgreSQL storage separate from the web process. Worker polling can keep the database active while the web process is awake, so review Neon's free compute allowance after deployment. [Render free tier](https://render.com/docs/free) · [Render Go runtime](https://render.com/docs/language-support) · [Neon plans](https://neon.com/docs/introduction/plans)
 
 ## Implementation status
 

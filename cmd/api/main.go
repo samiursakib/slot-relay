@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -35,33 +38,55 @@ func run(ctx context.Context) error {
 	}
 	defer db.Close()
 
-	addr := os.Getenv("HTTP_ADDR")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+	publicDemo := os.Getenv("SLOT_RELAY_PUBLIC_DEMO") == "1"
+	addr, err := listenAddress(publicDemo)
+	if err != nil {
+		return err
 	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
 	server := &http.Server{
-		Addr: addr, Handler: routes(db), ReadHeaderTimeout: 5 * time.Second,
+		Addr: addr, Handler: routes(db, publicDemo), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second,
 	}
 	done := make(chan error, 1)
 	go func() {
-		log.Printf("API listening on %s", addr)
-		done <- server.ListenAndServe()
+		log.Printf("API listening on %s", listener.Addr())
+		done <- server.Serve(listener)
 	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		return server.Shutdown(shutdown)
+	var workerFailure <-chan error
+	if publicDemo {
+		workerCtx, stopWorkers := context.WithCancel(ctx)
+		failed, stopped := startHostedWorkers(workerCtx, db)
+		workerFailure = failed
+		defer func() {
+			stopWorkers()
+			for range 3 {
+				<-stopped
+			}
+		}()
 	}
+	var runErr error
+	select {
+	case runErr = <-done:
+	case runErr = <-workerFailure:
+	case <-ctx.Done():
+	}
+	shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop()
+	return errors.Join(runErr, server.Shutdown(shutdown))
 }
 
-func routes(db *store.Postgres) *gin.Engine {
+func routes(db *store.Postgres, publicDemo bool) *gin.Engine {
 	router := gin.Default()
 	router.SetTrustedProxies(nil)
 	registerDashboard(router)
+	router.GET("/demo-config", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"cancellation_token_required": publicDemo})
+	})
 	router.GET("/healthz", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
@@ -93,8 +118,17 @@ func routes(db *store.Postgres) *gin.Engine {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
-		job, err := db.Submit(ctx, request.Kind)
-		if errors.Is(err, store.ErrQueueFull) {
+		var job scheduler.Job
+		var err error
+		var token string
+		if publicDemo {
+			token = rand.Text()
+			hash := sha256.Sum256([]byte(token))
+			job, err = db.SubmitPublicJob(ctx, request.Kind, hash[:])
+		} else {
+			job, err = db.Submit(ctx, request.Kind)
+		}
+		if errors.Is(err, store.ErrQueueFull) || errors.Is(err, store.ErrSubmissionRate) {
 			c.JSON(http.StatusTooManyRequests, gin.H{"error": err.Error()})
 			return
 		}
@@ -104,7 +138,11 @@ func routes(db *store.Postgres) *gin.Engine {
 			return
 		}
 		c.Header("Location", fmt.Sprintf("/jobs/%d", job.ID))
-		c.JSON(http.StatusAccepted, job)
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusAccepted, struct {
+			scheduler.Job
+			CancellationToken string `json:"cancellation_token,omitempty"`
+		}{job, token})
 	})
 	router.POST("/jobs/:id/cancel", func(c *gin.Context) {
 		id, err := strconv.ParseInt(c.Param("id"), 10, 64)
@@ -114,11 +152,19 @@ func routes(db *store.Postgres) *gin.Engine {
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 		defer cancel()
-		switch err := db.CancelJob(ctx, id); {
+		if publicDemo {
+			hash := sha256.Sum256([]byte(c.GetHeader("X-Job-Cancellation-Token")))
+			err = db.CancelPublicJob(ctx, id, hash[:])
+		} else {
+			err = db.CancelJob(ctx, id)
+		}
+		switch {
 		case errors.Is(err, store.ErrNotFound):
 			c.JSON(http.StatusNotFound, gin.H{"error": "job not found"})
 		case errors.Is(err, store.ErrJobTerminal):
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, store.ErrCancellationForbidden):
+			c.JSON(http.StatusForbidden, gin.H{"error": err.Error()})
 		case err != nil:
 			c.Error(err)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "could not cancel job"})

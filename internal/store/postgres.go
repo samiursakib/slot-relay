@@ -12,6 +12,7 @@ import (
 var ErrNotFound = errors.New("job not found")
 var ErrNoJob = errors.New("no queued job")
 var ErrQueueFull = errors.New("job queue is full")
+var ErrSubmissionRate = errors.New("demo submission limit reached; try again shortly")
 
 // Reserve this transaction advisory lock for submission admission.
 const admissionLockID int64 = 0x736c6f7472656c61
@@ -44,20 +45,42 @@ func (db *Postgres) Ping(ctx context.Context) error {
 }
 
 func (db *Postgres) Submit(ctx context.Context, kind string) (scheduler.Job, error) {
+	return db.submit(ctx, kind, nil)
+}
+
+func (db *Postgres) SubmitPublicJob(ctx context.Context, kind string, tokenHash []byte) (scheduler.Job, error) {
+	return db.submit(ctx, kind, tokenHash)
+}
+
+func (db *Postgres) submit(ctx context.Context, kind string, tokenHash []byte) (scheduler.Job, error) {
 	job := scheduler.Job{Kind: kind, Attempts: []scheduler.Attempt{}}
 	err := pgx.BeginTxFunc(ctx, db.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", admissionLockID); err != nil {
 			return err
 		}
+		if tokenHash != nil {
+			var limited bool
+			err := tx.QueryRow(ctx, `
+				SELECT count(*) >= $1 FROM (
+					SELECT 1 FROM jobs WHERE created_at > statement_timestamp() - interval '1 minute'
+					LIMIT $1
+				) AS recent`, publicSubmissionsPerMinute).Scan(&limited)
+			if err != nil {
+				return err
+			}
+			if limited {
+				return ErrSubmissionRate
+			}
+		}
 		// A separate statement sees submissions committed while this transaction waited for the lock.
 		err := tx.QueryRow(ctx, `
-			INSERT INTO jobs (kind)
-			SELECT $1 WHERE (
+			INSERT INTO jobs (kind, cancellation_token_hash, created_at)
+			SELECT $1, $3, statement_timestamp() WHERE (
 				SELECT count(*) FROM (
 					SELECT 1 FROM jobs WHERE status IN ('queued', 'running') LIMIT $2
 				) AS outstanding
 			) < $2
-			RETURNING id, status, created_at`, kind, scheduler.MaxOutstandingJobs).
+			RETURNING id, status, created_at`, kind, scheduler.MaxOutstandingJobs, tokenHash).
 			Scan(&job.ID, &job.Status, &job.CreatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrQueueFull

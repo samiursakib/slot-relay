@@ -6,8 +6,11 @@ const title = (status) => status ? status[0].toUpperCase() + status.slice(1) : "
 const number = new Intl.NumberFormat();
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "medium" });
 const storageKey = "slot-relay-recent-jobs";
+const tokenKey = "slot-relay-cancellation-tokens";
 const jobs = new Map();
 let recent = readRecent();
+const tokens = readTokens();
+let cancellationTokenRequired = null;
 let selected = null;
 let selectionVersion = 0;
 let polling = false;
@@ -30,10 +33,24 @@ function readRecent() {
   }
 }
 
-function remember(id) {
+function readTokens() {
+  try {
+    const values = JSON.parse(localStorage.getItem(tokenKey) || "{}");
+    return new Map(recent.filter((id) => typeof values[id] === "string").map((id) => [id, values[id]]));
+  } catch {
+    return new Map();
+  }
+}
+
+function remember(id, token) {
   recent = [id, ...recent.filter((item) => item !== id)].slice(0, 12);
+  if (token) tokens.set(id, token);
+  for (const saved of tokens.keys()) {
+    if (!recent.includes(saved)) tokens.delete(saved);
+  }
   try {
     localStorage.setItem(storageKey, JSON.stringify(recent));
+    localStorage.setItem(tokenKey, JSON.stringify(Object.fromEntries(tokens)));
   } catch {
     // The current session can still keep a recent list.
   }
@@ -204,8 +221,9 @@ function renderJob() {
   }
   byId("copy").hidden = !job;
   const cancel = byId("cancel");
-  const hidFocusedCancel = document.activeElement === cancel && !active(job);
-  cancel.hidden = !active(job);
+  const canCancel = active(job) && (cancellationTokenRequired === false || tokens.has(selected));
+  const hidFocusedCancel = document.activeElement === cancel && !canCancel;
+  cancel.hidden = !canCancel;
   cancel.disabled = cancelling;
   if (hidFocusedCancel) byId("job-title").focus();
   const empty = byId("job-empty");
@@ -305,6 +323,12 @@ async function refresh() {
   polling = true;
   try {
     const tasks = [refreshWorkers()];
+    if (cancellationTokenRequired === null) {
+      tasks.push(request("/demo-config").then((config) => {
+        cancellationTokenRequired = config.cancellation_token_required;
+        renderJob();
+      }).catch(() => {}));
+    }
     if (selected && !cancelling && !jobMissing && (!jobs.has(selected) || active(jobs.get(selected)) || jobError)) {
       tasks.push(loadJob(selected, selectionVersion));
     }
@@ -351,11 +375,15 @@ byId("submit").addEventListener("click", async (event) => {
     });
     const id = String(job.id);
     jobs.set(id, job);
-    remember(id);
+    remember(id, job.cancellation_token);
+    delete job.cancellation_token;
     message("submit-message");
     selectJob(id, true, true);
   } catch (error) {
-    message("submit-message", error.status === 429 ? "The queue is full. Wait for a job to finish and try again." : "Could not confirm submission. Check your connection before trying again.", true);
+    const text = error.status === 429
+      ? (error.message === "job queue is full" ? "The queue is full. Wait for a job to finish and try again." : error.message)
+      : "Could not confirm submission. Check your connection before trying again.";
+    message("submit-message", text, true);
   } finally {
     button.disabled = false;
   }
@@ -369,7 +397,9 @@ byId("cancel").addEventListener("click", async () => {
   byId("cancel").disabled = true;
   message("job-message", "Cancelling…");
   try {
-    await request("/jobs/" + id + "/cancel", { method: "POST" });
+    const token = tokens.get(id);
+    const headers = token ? { "X-Job-Cancellation-Token": token } : {};
+    await request("/jobs/" + id + "/cancel", { method: "POST", headers });
     if (version === selectionVersion) message("job-message", "Cancellation accepted.");
   } catch (error) {
     if (version === selectionVersion) {
