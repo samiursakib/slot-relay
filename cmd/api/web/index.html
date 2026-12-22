@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Job dashboard · slot-relay</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to dashboard</a>
+  <header class="masthead">
+    <div class="shell masthead-inner">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>slot-relay</a>
+      <span id="online" class="connection" role="status">Checking workers…</span>
+    </div>
+  </header>
+  <main id="main" class="shell">
+    <h1>Job dashboard</h1>
+    <div class="dashboard">
+      <aside aria-label="Job controls">
+        <section class="panel" aria-labelledby="submit-title">
+          <h2 id="submit-title">Submit a job</h2>
+          <p>Analyze a bundled dataset.</p>
+          <button id="submit" class="primary wide" type="button">Run CSV analysis</button>
+          <p id="submit-message" class="message" role="status" hidden></p>
+        </section>
+
+        <section class="panel" aria-labelledby="recent-title">
+          <h2 id="recent-title">Recent jobs</h2>
+          <form id="open-form">
+            <label for="job-id">Job ID</label>
+            <div class="actions">
+              <input id="job-id" name="job" placeholder="e.g. 42" inputmode="numeric" autocomplete="off" required>
+              <button class="secondary" type="submit">Open</button>
+            </div>
+          </form>
+          <p id="recent-empty" class="muted">Jobs submitted in this browser appear here.</p>
+          <ul id="recent-list" class="recent-list"></ul>
+        </section>
+      </aside>
+
+      <section class="panel details" aria-labelledby="job-title">
+        <div class="detail-heading">
+          <div class="title-group">
+            <h2 id="job-title" tabindex="-1">Job details</h2>
+            <span id="job-status" role="status"></span>
+          </div>
+          <div class="actions">
+            <button id="copy" class="secondary" type="button" hidden>Copy link</button>
+            <button id="cancel" class="danger" type="button" hidden>Cancel job</button>
+          </div>
+        </div>
+        <p id="job-message" class="message" role="status" hidden></p>
+        <p id="job-empty" class="muted">Run a CSV analysis or open a job by ID.</p>
+        <div id="job-data" hidden></div>
+      </section>
+    </div>
+
+    <section class="panel workers" aria-labelledby="workers-title">
+      <h2 id="workers-title">Workers</h2>
+      <p id="worker-message" class="message" role="status">Loading workers…</p>
+      <div class="table-scroll" id="worker-table" hidden>
+        <table role="table">
+          <thead><tr><th scope="col">Instance ID</th><th scope="col">Status</th><th scope="col">Slots</th><th scope="col">Last heartbeat</th></tr></thead>
+          <tbody id="worker-rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

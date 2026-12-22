@@ -61,6 +61,7 @@ func run(ctx context.Context) error {
 func routes(db *store.Postgres) *gin.Engine {
 	router := gin.Default()
 	router.SetTrustedProxies(nil)
+	registerDashboard(router)
 	router.GET("/healthz", func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
