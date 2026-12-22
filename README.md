@@ -31,6 +31,12 @@ WORKER_ID=local-worker go run ./cmd/worker
 
 The API binds to `127.0.0.1:8080` by default. Set `HTTP_ADDR` to override it. The worker uses its hostname and PID when `WORKER_ID` is unset.
 
+## Use the browser dashboard
+
+Open `http://127.0.0.1:8080/` and select **Run CSV analysis**. The detail panel shows the job's status, CSV result, attempt history, and simulated usage. The **Workers** panel shows registered instances, slot counts, and last heartbeats.
+
+To try cancellation, stop the worker, submit another job, and select **Cancel job** while it is queued. Start the worker again and confirm that the job remains cancelled. Use **Open** with a job ID or **Copy link** to revisit a job.
+
 ## Submit and inspect a job
 
 ```sh
@@ -130,9 +136,15 @@ A successful completion saves the accepted result, closes the attempt, and inser
 
 **Trade-off.** Usage measures elapsed wall-clock milliseconds for the accepted attempt, using the timestamps PostgreSQL records when that attempt starts and finishes. This gives the demo one auditable record per completed job. The duration includes time outside CPU execution and excludes work done by failed, cancelled, or expired attempts. The record is for simulated accounting.
 
+### Browser dashboard
+
+The API serves the embedded HTML, CSS, and JavaScript at `/`. The dashboard uses the same JSON endpoints as command-line clients. Embedding keeps the demo in the Go binary and avoids a separate frontend build. The browser handles temporary UI state and refreshes active jobs and worker status every 2.5 seconds.
+
+**Trade-offs.** Polling reuses the existing API and can briefly lag behind PostgreSQL. Very short jobs may complete between polls, so attempt history is the source for inspecting those runs. The recent list stores up to 12 submitted job IDs in this browser, which avoids a server-wide job listing and limits cross-device history to jobs opened by ID or direct link. Job links identify records, and access follows the same rules as the API.
+
 ## Implementation status
 
-Worker registration, heartbeats, lease-based recovery, job cancellation, the queue cap, and usage recording are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. The public demo is upcoming.
+Worker registration, heartbeats, lease-based recovery, job cancellation, the queue cap, usage recording, and the local browser dashboard are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Public hosting is upcoming.
 
 ## AI-assisted development
 
