@@ -11,9 +11,10 @@ createdb slot_relay
 export DATABASE_URL='postgresql:///slot_relay?host=/run/postgresql'
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/001_jobs.sql
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/002_workers.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f migrations/003_attempt_leases.sql
 ```
 
-Adjust the socket path or connection string for your server. Apply each migration once, in order. If the database already has the jobs schema, apply only `002_workers.sql` before starting the new API and workers.
+Adjust the socket path or connection string for your server. Apply each migration once, in order. To upgrade an existing database, stop the old API and all workers, apply only the pending migrations, then restart the processes with the new binaries. The lease migration marks existing unfinished attempts as expired so workers can recover them.
 
 In separate terminals with the same `DATABASE_URL`, start the API and worker.
 
@@ -42,7 +43,7 @@ The API returns HTTP 202 and a `Location` header such as `/jobs/1`. Fetch that p
 curl -fsS http://127.0.0.1:8080/jobs/1
 ```
 
-Once completed, the bundled dataset returns five rows, a total of 130, and category totals of 71 for electronics, 42 for books, and 17 for home. The attempt includes the worker ID and start and finish times.
+Once completed, the bundled dataset returns five rows, a total of 130, and category totals of 71 for electronics, 42 for books, and 17 for home. The attempt includes the worker ID and start and finish times. For attempts with a lease, `lease_expires_at` records the most recent deadline.
 
 ## Inspect workers
 
@@ -86,9 +87,17 @@ Each process registers one simulated slot under a random instance ID. This keeps
 
 Workers heartbeat every five seconds in a separate goroutine so job execution can continue independently. PostgreSQL supplies the timestamps and computes status in one query, which avoids clock differences and keeps liveness and attempt state in the same read. The 15-second threshold allows short interruptions before reporting a worker as offline. Each restart creates a new instance, and older registrations remain visible as offline.
 
+### Attempt leases and crash recovery
+
+Claiming a job grants its attempt a 15-second lease. The worker renews it every 5 seconds during execution, independently of its heartbeat. PostgreSQL timestamps keep expiry decisions consistent across processes. A failed renewal cancels local execution and lets recovery proceed when the lease expires.
+
+Workers sweep expired attempts in batches of up to 25. Recovery closes each expired attempt with a `lease expired` error and requeues its job atomically. The third expired attempt fails the job and records that the attempt limit was reached. A job that returns an execution error becomes `failed` immediately.
+
+Renewal, completion, and recovery lock the job before updating its attempt. Checking lease expiry after acquiring that lock prevents a result delayed by contention from committing after its lease expired. Recovery skips locked jobs so concurrent workers can sweep different attempts. A pause or database interruption can cause a job to run again, so predefined jobs should tolerate repeat execution. Only an active, unexpired attempt can commit a result.
+
 ## Implementation status
 
-Worker registration and heartbeats are implemented. If a worker is killed mid-job, its status becomes `offline` and the job stays `running`. Lease expiry and recovery, cancellation, queue caps, usage recording, and the public demo are upcoming.
+Worker registration, heartbeats, and lease-based recovery are implemented. If a worker dies mid-job, another worker can recover the job after the lease expires. Job cancellation, queue caps, usage recording, and the public demo are upcoming.
 
 ## AI-assisted development
 
