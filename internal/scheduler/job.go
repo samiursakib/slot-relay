@@ -7,6 +7,8 @@ import (
 
 const AnalyzeDataset = "analyze_dataset"
 
+const MaxOutstandingJobs = 100
+
 type Status string
 
 const (
