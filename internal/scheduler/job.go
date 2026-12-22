@@ -27,11 +27,12 @@ type Job struct {
 }
 
 type Attempt struct {
-	ID         int64      `json:"id"`
-	WorkerID   string     `json:"worker_id"`
-	StartedAt  time.Time  `json:"started_at"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	Error      *string    `json:"error,omitempty"`
+	ID             int64      `json:"id"`
+	WorkerID       string     `json:"worker_id"`
+	StartedAt      time.Time  `json:"started_at"`
+	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
+	Error          *string    `json:"error,omitempty"`
 }
 
 type Claim struct {

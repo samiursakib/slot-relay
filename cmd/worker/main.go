@@ -63,6 +63,15 @@ func run(ctx context.Context) error {
 	poll := time.NewTicker(500 * time.Millisecond)
 	defer poll.Stop()
 	for ctx.Err() == nil {
+		sweep, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := db.RecoverExpired(sweep)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Printf("recover expired jobs: %v", err)
+		}
+		if ctx.Err() != nil {
+			break
+		}
 		// Let an in-flight claim resolve during graceful shutdown.
 		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		claim, err := db.Claim(claimCtx, workerID, instanceID)
@@ -72,20 +81,8 @@ func run(ctx context.Context) error {
 		case err != nil:
 			log.Printf("claim job: %v", err)
 		default:
-			jobCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			result, runErr := jobs.Run(jobCtx, claim.Kind)
-			cancel()
-
-			finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			err := db.Finish(finishCtx, claim, result, runErr)
-			cancel()
-			if err != nil {
-				return fmt.Errorf("finish job %d: %w", claim.JobID, err)
-			}
-			if runErr != nil {
-				log.Printf("job %d failed: %v", claim.JobID, runErr)
-			} else {
-				log.Printf("job %d completed", claim.JobID)
+			if err := execute(ctx, db, claim); err != nil {
+				return err
 			}
 			continue
 		}
@@ -97,6 +94,63 @@ func run(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func execute(ctx context.Context, db *store.Postgres, claim scheduler.Claim) error {
+	jobCtx, cancelJob := context.WithTimeout(ctx, 30*time.Second)
+	defer cancelJob()
+	renewCtx, stopRenewal := context.WithCancel(jobCtx)
+	renewed := make(chan error, 1)
+	go func() {
+		err := renewLease(renewCtx, db, claim)
+		if err != nil {
+			cancelJob()
+		}
+		renewed <- err
+	}()
+
+	result, runErr := jobs.Run(jobCtx, claim.Kind)
+	stopRenewal()
+	if err := <-renewed; err != nil {
+		log.Printf("stop job %d after lease renewal failed: %v", claim.JobID, err)
+		return nil
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := db.Finish(finishCtx, claim, result, runErr)
+	switch {
+	case errors.Is(err, store.ErrLeaseLost):
+		log.Printf("discard result for job %d: %v", claim.JobID, err)
+	case err != nil:
+		return fmt.Errorf("finish job %d: %w", claim.JobID, err)
+	case runErr != nil:
+		log.Printf("job %d failed: %v", claim.JobID, runErr)
+	default:
+		log.Printf("job %d completed", claim.JobID)
+	}
+	return nil
+}
+
+func renewLease(ctx context.Context, db *store.Postgres, claim scheduler.Claim) error {
+	ticker := time.NewTicker(scheduler.LeaseRenewInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			renewal, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := db.RenewLease(renewal, claim)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				return err
+			}
+		}
+	}
 }
 
 func sendHeartbeats(ctx context.Context, db *store.Postgres, instanceID string) {

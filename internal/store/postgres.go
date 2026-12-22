@@ -2,9 +2,7 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -72,48 +70,22 @@ func (db *Postgres) Claim(ctx context.Context, workerID, instanceID string) (sch
 		WITH claimed AS (
 			UPDATE jobs SET status = 'running'
 			WHERE id = (
-				SELECT id FROM jobs WHERE status = 'queued'
+				SELECT id FROM jobs WHERE status = 'queued' AND NOT EXISTS (
+					SELECT 1 FROM attempts WHERE worker_instance_id = $2 AND finished_at IS NULL
+				)
 				ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
 			)
 			RETURNING id, kind
 		), started AS (
-			INSERT INTO attempts (job_id, worker_id, worker_instance_id)
-			SELECT id, $1, $2 FROM claimed
+			INSERT INTO attempts (job_id, worker_id, worker_instance_id, lease_expires_at)
+			SELECT id, $1, $2, clock_timestamp() + make_interval(secs => $3) FROM claimed
 			RETURNING id, job_id
 		)
 		SELECT claimed.id, claimed.kind, started.id
-		FROM claimed JOIN started ON started.job_id = claimed.id`, workerID, instanceID).
+		FROM claimed JOIN started ON started.job_id = claimed.id`, workerID, instanceID, scheduler.LeaseDuration.Seconds()).
 		Scan(&claim.JobID, &claim.Kind, &claim.AttemptID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return scheduler.Claim{}, ErrNoJob
 	}
 	return claim, err
-}
-
-func (db *Postgres) Finish(ctx context.Context, claim scheduler.Claim, result json.RawMessage, runErr error) error {
-	status := scheduler.Completed
-	var jobError *string
-	if runErr != nil {
-		status = scheduler.Failed
-		message := runErr.Error()
-		jobError = &message
-		result = nil
-	}
-	tag, err := db.pool.Exec(ctx, `
-		WITH finished AS (
-			UPDATE attempts SET finished_at = now(), error = $4
-			WHERE id = $1 AND job_id = $2 AND finished_at IS NULL
-				AND EXISTS (SELECT 1 FROM jobs WHERE id = $2 AND status = 'running')
-			RETURNING job_id
-		)
-		UPDATE jobs SET status = $3, error = $4, result = $5
-		FROM finished WHERE jobs.id = finished.job_id`,
-		claim.AttemptID, claim.JobID, status, jobError, result)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("attempt %d is no longer active", claim.AttemptID)
-	}
-	return nil
 }
